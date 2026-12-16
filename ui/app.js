@@ -86,21 +86,21 @@ function syncRestoreButton() {
     r.b.active === "o";
   button.hidden = standard;
 }
+function workspaceConfig() {
+  return {
+    ...settings,
+    layout,
+    paths: repos.map((r) => r.path),
+    path: repo?.path,
+    branch: branch?.reference,
+    selected: view.d?.commit?.id || "",
+    working: !!view.d && !view.d.commit,
+  };
+}
 function save() {
   if (child) return;
   syncRestoreButton();
-  const snapshot = JSON.stringify({
-    cmd: "save",
-    data: {
-      ...settings,
-      layout,
-      paths: repos.map((r) => r.path),
-      path: repo?.path,
-      branch: branch?.reference,
-      selected: view.d?.commit?.id || "",
-      working: !!view.d && !view.d.commit,
-    },
-  });
+  const snapshot = JSON.stringify({ cmd: "save", data: workspaceConfig() });
   if (snapshot !== savedConfig) {
     window.ipc.postMessage(snapshot);
     savedConfig = snapshot;
@@ -162,7 +162,7 @@ function welcome() {
     "</div></div>"
   );
 }
-async function openPath(path, ref, id, working = false, remember = true, reuse = false) {
+async function openPath(path, ref, id, working = false, remember = true, reuse = false, review = null) {
   const token = ++opening;
   openError = "";
   importing = true;
@@ -226,7 +226,12 @@ async function openPath(path, ref, id, working = false, remember = true, reuse =
     }
     if (token !== opening) return;
     if (!working && !c) c = h.commits[0];
-    await selectCommit(h, c, false);
+    const resume = review && settings.path === r.path && (working || c?.id === id) ? review : null;
+    if (resume?.history > 0 && !pin.h) {
+      scrolls.h = { history: [0, resume.history] };
+      previous.delete("h");
+    }
+    await selectCommit(h, c, false, null, resume);
   } catch (e) {
     if (token !== opening) return;
     importing = false;
@@ -249,7 +254,7 @@ async function loadMore(h) {
   h.loading = false;
   render();
 }
-async function selectCommit(h, c, remember = true, focusPath = null) {
+async function selectCommit(h, c, remember = true, focusPath = null, review = null) {
   h.selected = c?.id;
   if (h === view.h && remember) {
     navigation.splice(++cursor);
@@ -258,6 +263,8 @@ async function selectCommit(h, c, remember = true, focusPath = null) {
   const cached = c && h.recent?.get(c.id);
   const d = (view.d = {
     repo: h.repo,
+    reference: h.branch.reference,
+    pendingReview: review,
     commit: c,
     files: cached ? cached.map((file) => ({ ...file })) : [],
     loading: !cached,
@@ -278,7 +285,7 @@ async function selectCommit(h, c, remember = true, focusPath = null) {
   }
   let early;
   const firstRows = (paths) => {
-    if (d !== current("d") || d.files.length || focusPath) return;
+    if (d !== current("d") || d.files.length || focusPath || review) return;
     d.files = paths.map(([path, status]) => ({ path, status, kind: "commit", pending: true }));
     early = toggleFile(d, 0);
   };
@@ -299,6 +306,7 @@ async function selectCommit(h, c, remember = true, focusPath = null) {
       return;
     }
     d.files = files;
+    if (review && settings.rememberReview !== false && (await resumeReview(d, review))) return;
     if (d.files.length) {
       const target = focusPath
         ? Math.max(
@@ -314,6 +322,8 @@ async function selectCommit(h, c, remember = true, focusPath = null) {
     d.loading = false;
     d.files = d.files.filter((f) => !f.pending);
     d.error = e.message;
+  } finally {
+    d.pendingReview = null;
   }
   render();
 }
@@ -782,7 +792,13 @@ function menu(a, k, el) {
       "<hr>" +
       item("theme", t("Dark mode"), "moon", settings.theme === "dark") +
       item("opaque", t("Reduce transparency"), "layers", settings.opaque) +
-      item("compact", t("Compact rows"), "rows-2", settings.compact);
+      item("compact", t("Compact rows"), "rows-2", settings.compact) +
+      item(
+        "rememberReview",
+        t("Remember review position"),
+        "history",
+        settings.rememberReview !== false,
+      );
   } else if (a === "branch") {
     html =
       "<small>" +
@@ -1018,6 +1034,10 @@ async function act(cmd, el) {
       settings.closed = !settings.closed;
       appearance(settings);
       break;
+    case "rememberReview":
+      settings.rememberReview = settings.rememberReview === false;
+      delete settings.review;
+      break;
     case "theme":
     case "opaque":
     case "compact":
@@ -1124,6 +1144,8 @@ window.onresize = () => {
 };
 async function init(config, start) {
   settings = config || {};
+  const review = settings.rememberReview !== false ? settings.review : null;
+  delete settings.review;
   setLanguage(settings.lang);
   if (valid(settings.layout)) layout = settings.layout;
   if (!valid(settings.custom)) delete settings.custom;
@@ -1150,12 +1172,16 @@ async function init(config, start) {
     );
   render();
   const initial = start || settings.path || repos[0]?.path;
+  const same = !start || (review && sameWorkspace(start, settings.path));
   if (initial)
     await openPath(
       initial,
-      start ? null : settings.branch,
-      start ? null : settings.selected,
-      !start && settings.working,
+      same ? settings.branch : null,
+      same ? settings.selected : null,
+      same && settings.working,
+      true,
+      false,
+      same ? review : null,
     );
   else save();
 }
@@ -1165,6 +1191,12 @@ window.receive = (m) => {
     notify(m.error, true);
   }
   switch (m.type) {
+    case "closing":
+      if (child) return relay({ type: "finishReview", anchor: reviewAnchor() });
+      return finishReview(reviewAnchor());
+    case "finishReview":
+      if (!child) finishReview(m.anchor);
+      return;
     case "dragEnter":
       $("#dropZone").hidden = false;
       return;

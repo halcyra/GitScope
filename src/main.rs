@@ -2,7 +2,12 @@
 mod git;
 mod preview;
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
@@ -32,6 +37,8 @@ const HTML: &str = concat!(
     include_str!("../ui/changes.js"),
     "\n",
     include_str!("../ui/render.js"),
+    "\n",
+    include_str!("../ui/review.js"),
     "\n",
     include_str!("../ui/app.js"),
     "</script></body></html>"
@@ -234,8 +241,14 @@ fn main() {
     let main = root.window.id();
     let mut frames = HashMap::from([(main, root)]);
     let start = std::env::args().nth(1);
+    let mut closing: Option<Instant> = None;
     el.run(move |event, target, flow| {
-        *flow = ControlFlow::Wait;
+        if closing.is_some_and(|deadline| Instant::now() >= deadline) {
+            let _ = save(&config, &state);
+            *flow = ControlFlow::Exit;
+            return;
+        }
+        *flow = closing.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         let mut close = None;
         match event {
             Event::WindowEvent {
@@ -283,6 +296,13 @@ fn main() {
                     "close" => close = Some(id),
                     "relay" => frames[&main].send(&msg["data"]),
                     _ if id != main => {}
+                    "finish" if closing.is_some() => {
+                        if msg["data"].is_object() {
+                            state["config"] = msg["data"].clone();
+                        }
+                        let _ = save(&config, &state);
+                        *flow = ControlFlow::Exit;
+                    }
                     "image" => {
                         let seq = msg["seq"].as_u64().unwrap_or_default();
                         let url = previews.register(seq, msg);
@@ -367,8 +387,16 @@ fn main() {
         }
         if let Some(id) = close {
             if id == main {
-                let _ = save(&config, &state);
-                *flow = ControlFlow::Exit
+                if closing.is_none() {
+                    let deadline = Instant::now() + Duration::from_millis(1500);
+                    closing = Some(deadline);
+                    *flow = ControlFlow::WaitUntil(deadline);
+                    let details = frames
+                        .values()
+                        .find(|v| v.key == "d")
+                        .unwrap_or(&frames[&main]);
+                    details.send(&json!({"type":"closing"}));
+                }
             } else if let Some(f) = frames.remove(&id) {
                 frames[&main].send(&json!({"type":"dock","key":f.key}));
             }

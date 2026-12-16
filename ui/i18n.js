@@ -105,6 +105,7 @@ const simplifiedChinese = {
   "Dark mode": "深色模式",
   "Reduce transparency": "降低透明度",
   "Compact rows": "紧凑列表",
+  "Remember review position": "记住阅读位置",
   "Blame unavailable": "无法追溯",
   "Hash copied": "已复制",
   Unpinned: "已解锁",

@@ -190,11 +190,13 @@ function restore(root = document) {
       el.scrollTop = pos[1];
     }
   });
+  const details = root.querySelector(".details");
+  if (details && scrolls.d?.review) positionReview(details);
 }
 document.addEventListener(
   "scroll",
   (e) => {
-    if (!e.target.dataset.scroll) return;
+    if (!e.target.dataset?.scroll) return;
     rememberScroll(e.target);
     if (child) relay({ type: "scroll", key: frame, pos: scrolls[frame] });
   },
@@ -253,7 +255,7 @@ function syncFoldButton(expand) {
 }
 let detachedFiles;
 function updateDetails(d, index) {
-  if (d !== current("d")) return;
+  if (d !== current("d") || d.resuming) return;
   // Keep siblings (including decoded images and scrolled diffs) mounted.
   const row = index != null && $('.file-entry[data-index="' + index + '"]');
   if (row && previous.get("d")?.[0] === d) {
@@ -330,6 +332,14 @@ function render() {
   const structure = JSON.stringify(layout, (key, value) => (key === "ratio" ? undefined : value));
   const rebuild = changed("layout", [layout.root, structure, locale]);
   if (rebuild) {
+    const details = current("d");
+    if (details && previous.get("d")?.[0] === details && settings.rememberReview !== false) {
+      const anchor = reviewAnchor();
+      if (anchor) {
+        details.lastAnchor = anchor;
+        if (layout.floating.includes("d")) scrolls.d = { ...scrolls.d, review: anchor };
+      }
+    }
     resetPreviews();
     detachedFiles = null;
     main.innerHTML = tree(n);

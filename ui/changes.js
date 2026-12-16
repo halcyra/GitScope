@@ -116,6 +116,15 @@ async function chooseFile() {
   input.oninput();
   input.focus();
 }
+function snapshotFile(path) {
+  return {
+    path,
+    kind: "commit",
+    extra: true,
+    open: true,
+    binary: /\.(ts|bin|so|dll|dat|class|dex)$/i.test(path),
+  };
+}
 async function inspectFile(i) {
   const d = treeView,
     path = treePaths[i];
@@ -123,13 +132,7 @@ async function inspectFile(i) {
   let at = d.files.findIndex((f) => f.path === path);
   if (at < 0) {
     at = d.files.length;
-    d.files.push({
-      path,
-      kind: "commit",
-      extra: true,
-      open: true,
-      binary: /\.(ts|bin|so|dll|dat|class|dex)$/i.test(path),
-    });
+    d.files.push(snapshotFile(path));
   }
   const f = d.files[at];
   f.open = true;

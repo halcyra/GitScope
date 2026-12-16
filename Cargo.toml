@@ -1,6 +1,6 @@
 [package]
 name = "gitscope"
-version = "0.1.0"
+version = "0.1.1"
 description = "A Windows desktop Git browser for reviewing changes and tracing file history"
 license = "MIT"
 repository = "https://github.com/halcyra/GitScope"
