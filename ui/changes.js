@@ -332,6 +332,19 @@ function toggleAll(d) {
   if (expand && expandMountedFiles(d)) return;
   updateDetails(d);
 }
+function commitMessage(body) {
+  if (!body) return "";
+  const label = t("Commit message");
+  const preview = body.slice(0, 300).split("\n", 1)[0];
+  const open = scrolls.d?.messageOpen ? " open" : "";
+  return (
+    `<details class="commit-message"${open}>` +
+    `<summary aria-label="${label}" title="${label}">` +
+    icon("chevron-right", 14) +
+    `<span class="cut">${esc(preview)}${preview.length < body.length ? "…" : ""}</span></summary>` +
+    `<div>${esc(body)}</div></details>`
+  );
+}
 function detailsHTML(d) {
   const c = d.commit,
     files = d.files;
@@ -350,7 +363,9 @@ function detailsHTML(d) {
   return (
     '<div class="details scroller" data-scroll="diff"><div class="byline meta">' +
     meta +
-    '</div><div class="summary">' +
+    "</div>" +
+    commitMessage(d.body) +
+    '<div class="summary">' +
     t("Changed files") +
     "<small>" +
     (d.loading ? "…" : files.filter((f) => !f.extra).length) +

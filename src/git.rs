@@ -46,6 +46,11 @@ struct WorkingChanges {
     count: usize,
 }
 #[derive(Serialize)]
+struct Changes {
+    body: String,
+    files: Vec<FileChange>,
+}
+#[derive(Serialize)]
 struct FileChange {
     path: String,
     kind: String,
@@ -308,7 +313,7 @@ impl Git<'_> {
             .collect())
     }
     fn bounded_output(&self, args: &[&str], limit: usize) -> Result<Vec<u8>> {
-        self.read_output(args, limit, None).map(|(bytes, _)| bytes)
+        self.read_output(args, limit, None).map(|(bytes, ..)| bytes)
     }
     // Read one extra byte to detect truncation. Drain stderr concurrently so a
     // noisy Git process cannot block while we wait for its output.
@@ -317,7 +322,7 @@ impl Git<'_> {
         args: &[&str],
         limit: usize,
         progress: Option<&mut PathProgress<'_>>,
-    ) -> Result<(Vec<u8>, Vec<char>)> {
+    ) -> Result<(Vec<u8>, Vec<char>, String)> {
         let mut child = self
             .command()
             .args(args)
@@ -334,12 +339,14 @@ impl Git<'_> {
         let mut bytes = Vec::new();
         let stdout = child.stdout.take().unwrap();
         let mut statuses = Vec::new();
+        let mut body = String::new();
         let read = if let Some(progress) = progress {
             let mut stream = BufReader::new(stdout);
-            read_paths(&mut stream, Some(progress)).and_then(|codes| {
-                statuses = codes;
+            (|| {
+                body = read_body(&mut stream)?;
+                statuses = read_paths(&mut stream, Some(progress))?;
                 stream.take((limit + 1) as u64).read_to_end(&mut bytes)
-            })
+            })()
         } else {
             stdout.take((limit + 1) as u64).read_to_end(&mut bytes)
         };
@@ -353,14 +360,13 @@ impl Git<'_> {
         if !truncated && !status.success() {
             return Err(String::from_utf8_lossy(&stderr).trim().into());
         }
-        Ok((bytes, statuses))
+        Ok((bytes, statuses, body))
     }
     fn diff_args<'a>(id: &'a str, kind: &str) -> Result<Vec<&'a str>> {
         let mut args = match kind {
             "commit" => vec![
                 "show",
                 "--no-show-signature",
-                "--format=",
                 "--diff-merges=first-parent",
                 "--root",
                 id,
@@ -379,6 +385,9 @@ impl Git<'_> {
     }
     fn diff(&self, id: &str, kind: &str, path: Option<&str>) -> Result<String> {
         let mut args = Self::diff_args(id, kind)?;
+        if kind == "commit" {
+            args.push("--format=");
+        }
         if let Some(p) = path {
             args.extend(["--patch", "--", p]);
             let bytes = self.bounded_output(&args, PREVIEW_BYTES)?;
@@ -418,17 +427,29 @@ impl Git<'_> {
     }
     // Git emits the NUL-delimited stats before the patch stream. Consume a bounded
     // prefix so a large commit never materializes all its patches in the WebView.
-    fn commit_files(&self, id: &str, progress: &mut PathProgress<'_>) -> Result<Vec<FileChange>> {
+    fn changes(&self, id: &str, progress: &mut PathProgress<'_>) -> Result<Changes> {
+        if id.is_empty() {
+            return Ok(Changes {
+                body: String::new(),
+                files: self.working_files()?,
+            });
+        }
         const PREFIX: usize = 256 * 1024;
         let mut args = Self::diff_args(id, "commit")?;
-        args.extend(["--raw", "--numstat", "-z", "--patch", "--"]);
-        let (bytes, statuses) = self.read_output(&args, PREFIX, Some(progress))?;
+        args.extend(["--format=%b", "--raw", "--numstat", "-z", "--patch", "--"]);
+        let (bytes, statuses, body) = self.read_output(&args, PREFIX, Some(progress))?;
         if bytes.is_empty() {
-            return Ok(vec![]);
+            return Ok(Changes {
+                body,
+                files: vec![],
+            });
         }
         let raw = String::from_utf8_lossy(&bytes);
         let Some((stats, patches)) = raw.split_once("\0\0") else {
-            return self.diff_stats(id, "commit");
+            return Ok(Changes {
+                body,
+                files: self.diff_stats(id, "commit")?,
+            });
         };
         let mut files = Self::parse_stats(stats, "commit", &statuses);
         if let Some(first) = files.first_mut()
@@ -443,12 +464,9 @@ impl Git<'_> {
                 first.patch = Some(p.to_owned());
             }
         }
-        Ok(files)
+        Ok(Changes { body, files })
     }
-    fn files(&self, id: &str, progress: &mut PathProgress<'_>) -> Result<Vec<FileChange>> {
-        if !id.is_empty() {
-            return self.commit_files(id, progress);
-        }
+    fn working_files(&self) -> Result<Vec<FileChange>> {
         thread::scope(|scope| {
             let index = scope.spawn(|| self.diff_stats("", "staged"));
             let local = scope.spawn(|| self.diff_stats("", "local"));
@@ -545,6 +563,25 @@ impl Git<'_> {
 }
 type PathProgress<'a> = dyn FnMut(Vec<(String, char)>) + 'a;
 
+fn read_body(stream: &mut impl BufRead) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    stream
+        .by_ref()
+        .take(PREVIEW_BYTES as u64 + 1)
+        .read_until(0, &mut bytes)?;
+    if bytes.last() == Some(&0) {
+        bytes.pop();
+    } else if bytes.len() > PREVIEW_BYTES {
+        stream.skip_until(0)?;
+        bytes.truncate(PREVIEW_BYTES);
+        bytes.extend_from_slice("…".as_bytes());
+    }
+    if stream.fill_buf()?.first() == Some(&b'\n') {
+        stream.consume(1);
+    }
+    Ok(String::from_utf8_lossy(&bytes).trim_end().to_owned())
+}
+
 // With --no-renames, Git emits one raw header/path pair per numstat row in
 // the same order. Keep the status even when both counts are zero or binary.
 fn read_paths(
@@ -622,7 +659,7 @@ pub fn query(req: &Value, mut progress: impl FnMut(Vec<(String, char)>)) -> Resu
             }
         }
         "inspect" => inspect::describe(req)?,
-        "files" => json!(g.files(id, &mut progress)?),
+        "files" => json!(g.changes(id, &mut progress)?),
         "blame" | "patch" if inspect::protected(get("file")) => {
             return Err("Preview unavailable".into());
         }

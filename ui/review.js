@@ -13,7 +13,12 @@ function reviewAnchor() {
   const pane = $(".details");
   if (!pane || !pane.clientHeight) return null;
   const box = pane.getBoundingClientRect();
-  const y = Math.max(box.top, pane.querySelector(".summary").getBoundingClientRect().bottom) + 5;
+  const summary = pane.querySelector(".summary").getBoundingClientRect();
+  const message = pane.querySelector(".commit-message[open]");
+  if (message && message.getBoundingClientRect().bottom > box.top) {
+    return { message: true, top: pane.scrollTop };
+  }
+  const y = Math.max(box.top, summary.bottom) + 5;
   const hit = document.elementFromPoint(box.left + 42, y);
   const row = hit?.closest(".file-entry");
   if (!row) return null;
@@ -35,7 +40,7 @@ function finishReview(anchor) {
   const d = current("d");
   if (settings.rememberReview !== false && d?.pendingReview) {
     data.review = d.pendingReview;
-  } else if (settings.rememberReview !== false && d && !d.loading && d.files.length) {
+  } else if (settings.rememberReview !== false && d && !d.loading && (d.files.length || d.body)) {
     anchor ??= d.lastAnchor;
     const f = d.files[anchor?.index];
     data.path = d.repo.path;
@@ -45,6 +50,8 @@ function finishReview(anchor) {
     const all = !!d.commit && !canExpand(d);
     data.review = {
       history: scrolls.h?.history?.[1] || 0,
+      messageOpen: !!scrolls.d?.messageOpen,
+      messageTop: anchor?.message ? anchor.top : 0,
       all,
       opened: all ? [] : d.files.filter((file) => file.open && !file.extra).map(reviewKey),
       anchor: f
@@ -76,6 +83,9 @@ async function resumeReview(d, review) {
     }
   }
   if (a && index < 0) return false;
+  if (d.body && review.messageOpen) {
+    scrolls.d = { messageOpen: true, diff: [0, review.messageTop || 0] };
+  }
   const expanded = new Set(review.opened);
   for (const f of d.files) {
     if (!f.extra && (review.all || expanded.has(reviewKey(f)))) {
@@ -102,7 +112,7 @@ async function resumeReview(d, review) {
       d.resuming = false;
     }
     if (d !== current("d")) return true;
-    scrolls.d = { review: { ...a, index } };
+    scrolls.d.review = { ...a, index };
     d.lastAnchor = scrolls.d.review;
   }
   previous.delete("d");
@@ -113,6 +123,10 @@ async function resumeReview(d, review) {
 function positionReview(pane) {
   const a = scrolls.d.review;
   delete scrolls.d.review;
+  if (a.message) {
+    pane.scrollTop = a.top;
+    return;
+  }
   const selector = '.file-entry[data-index="' + a.index + '"]';
   if (!pane.querySelector(selector) && !child) focusFile(a.index);
   const row = pane.querySelector(selector);

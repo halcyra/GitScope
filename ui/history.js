@@ -1,9 +1,9 @@
 // Cache only immutable Git results, scoped to this history. Never share expanded
 // rows, annotations or image handles between two selections of the same commit.
 function rememberCommit(history, detail) {
-  const { commit, files } = detail;
+  const { commit, files, body } = detail;
   const patch = files[0]?.patch;
-  if (!commit || patch == null || patch.length > 262144 || files.length > 4096) return;
+  if (!commit || patch == null || patch.length + body.length > 262144 || files.length > 4096) return;
   if (isAsset(files[0].path) || isDrawable(files[0].path) || isMetadata(files[0])) return;
   if (files.reduce((sum, file) => sum + file.path.length, 0) > 512 * 1024) return;
   const recent = (history.recent ??= new Map());
@@ -11,13 +11,13 @@ function rememberCommit(history, detail) {
     .filter((f) => !f.extra)
     .map(({ path, kind, status, binary, plus, minus }) => ({ path, kind, status, binary, plus, minus }));
   Object.assign(rows[0], { open: true, patch });
-  recent.set(commit.id, rows);
+  recent.set(commit.id, { files: rows, body });
   // Bound both the number of commits and path records, even for bulk imports.
   let count = 0;
-  for (const rows of recent.values()) count += rows.length;
+  for (const entry of recent.values()) count += entry.files.length;
   while (recent.size > 8 || count > 8192) {
     const oldest = recent.keys().next().value;
-    count -= recent.get(oldest).length;
+    count -= recent.get(oldest).files.length;
     recent.delete(oldest);
   }
 }

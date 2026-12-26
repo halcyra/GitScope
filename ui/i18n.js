@@ -53,6 +53,7 @@ const simplifiedChinese = {
   "Preview unavailable": "无法预览",
   "No text changes": "无文本变更",
   "Copy hash": "复制哈希",
+  "Commit message": "提交正文",
   Staged: "已暂存",
   New: "新建",
   Modified: "修改",

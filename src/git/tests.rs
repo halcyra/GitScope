@@ -33,6 +33,46 @@ fn sandbox() -> Sandbox {
 }
 
 #[test]
+fn commit_body_is_separate_from_paths_and_patches() {
+    let dir = sandbox();
+    let g = Git(dir.0.to_str().unwrap());
+    let body = "第一段 <tag> & text\n\n:second\n    indented\n\ndiff --git example";
+    fs::write(dir.0.join("test.txt"), "hello\n").unwrap();
+    g.run(&["add", "."]).unwrap();
+    g.run(&["commit", "-m", "subject", "-m", body]).unwrap();
+    let id = g.line(&["rev-parse", "HEAD"]).unwrap();
+    let result = query(&json!({"cmd":"files","path":g.0,"id":id})).unwrap();
+    assert_eq!(result["body"], body);
+    assert_eq!(result["files"][0]["status"], "N");
+    assert!(
+        result["files"][0]["patch"]
+            .as_str()
+            .unwrap()
+            .starts_with("diff --git ")
+    );
+    g.run(&["commit", "--allow-empty", "-m", "empty", "-m", body])
+        .unwrap();
+    let empty = g.changes("HEAD", &mut |_| {}).unwrap();
+    assert!(empty.files.is_empty());
+    assert_eq!(empty.body, body);
+    g.run(&["commit", "--allow-empty", "-m", "title only"])
+        .unwrap();
+    assert!(g.changes("HEAD", &mut |_| {}).unwrap().body.is_empty());
+    assert!(g.changes("", &mut |_| {}).unwrap().body.is_empty());
+}
+
+#[test]
+fn truncating_a_commit_body_keeps_the_file_stream_aligned() {
+    let mut data = vec![b'a'; PREVIEW_BYTES + 10];
+    data.extend_from_slice(b"\0\n:100644");
+    let mut stream = data.as_slice();
+    let body = read_body(&mut stream).unwrap();
+    assert!(body.ends_with('…'));
+    assert_eq!(stream, b":100644");
+    assert_eq!(read_body(&mut &b" \t\r\n\0"[..]).unwrap(), "");
+}
+
+#[test]
 fn large_commits_emit_early_paths_and_complete_stats() {
     let dir = sandbox();
     let root = &dir.0;
@@ -44,7 +84,10 @@ fn large_commits_emit_early_paths_and_complete_stats() {
     g.run(&["commit", "-m", "bulk add"]).unwrap();
     let id = g.line(&["rev-parse", "HEAD"]).unwrap();
     let mut updates = Vec::new();
-    let files = g.files(&id, &mut |paths| updates.push(paths)).unwrap();
+    let files = g
+        .changes(&id, &mut |paths| updates.push(paths))
+        .unwrap()
+        .files;
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].len(), 96);
     assert_eq!(files.len(), 325);
@@ -70,8 +113,9 @@ fn status_is_independent_of_counts_and_staging() {
     run(&["commit", "-m", "initial"]);
     let initial = run(&["rev-parse", "HEAD"]);
     assert!(
-        g.files(&initial, &mut |_| {})
+        g.changes(&initial, &mut |_| {})
             .unwrap()
+            .files
             .iter()
             .all(|f| f.status == 'N')
     );
@@ -90,13 +134,13 @@ fn status_is_independent_of_counts_and_staging() {
             .unwrap();
         assert_eq!(file.status, status, "{kind} {path}");
     };
-    let working = g.files("", &mut |_| {}).unwrap();
+    let working = g.working_files().unwrap();
     check(&working, "new", "untracked", 'N');
     check(&working, "local", "空 白.txt", 'M');
     check(&working, "local", "asset.bin", 'D');
     run(&["commit", "-m", "mixed"]);
     let head = run(&["rev-parse", "HEAD"]);
-    let commit = g.files(&head, &mut |_| {}).unwrap();
+    let commit = g.changes(&head, &mut |_| {}).unwrap().files;
     let fallback = g.diff_stats(&head, "commit").unwrap();
     for (files, kind) in [
         (&working, "staged"),
@@ -145,7 +189,7 @@ fn introduction_tracks_renames_and_stops_at_recreation() {
     let recreated = run(&["rev-parse", "HEAD"]);
     assert_eq!(g.introduction(&recreated, new).unwrap()["id"], recreated);
     assert!(g.introduction(&initial, new).unwrap().is_null());
-    let files = g.files(&recreated, &mut |_| {}).unwrap();
+    let files = g.changes(&recreated, &mut |_| {}).unwrap().files;
     let first = files[0].patch.as_ref().unwrap();
     assert!(first.contains("+different"));
     assert!(!first.contains("second patch"));
@@ -167,7 +211,11 @@ fn key_previews_never_send_raw_bytes_or_patches() {
     assert_eq!(info["after"]["private"], true);
     assert_eq!(info["after"]["sha256"].as_str().unwrap().len(), 64);
     assert!(!info.to_string().contains("dummy-key-data"));
-    assert!(g.files(&id, &mut |_| {}).unwrap()[0].patch.is_none());
+    assert!(
+        g.changes(&id, &mut |_| {}).unwrap().files[0]
+            .patch
+            .is_none()
+    );
     for cmd in ["patch", "blame"] {
         req["cmd"] = json!(cmd);
         assert!(query(&req).is_err());
@@ -241,7 +289,7 @@ fn browse_and_blame_do_not_switch_worktrees() {
     let empty = g.repository().unwrap();
     assert_eq!(empty.current, "main");
     assert!(empty.head.is_empty());
-    assert!(g.files("", &mut |_| {}).unwrap().is_empty());
+    assert!(g.working_files().unwrap().is_empty());
     let file = "含 空格.txt";
     let write = |s| fs::write(root.join(file), s).unwrap();
     write("一\n二\n");
@@ -272,9 +320,9 @@ fn browse_and_blame_do_not_switch_worktrees() {
     assert_eq!(repo.current, "main");
     let other = repo.branches.iter().find(|b| b.name == "other").unwrap();
     assert_eq!(g.history(&other.tip, 0).unwrap()[0].title, "first");
-    assert_eq!(g.files(&first, &mut |_| {}).unwrap()[0].plus, 2);
-    assert_eq!(g.files(&head, &mut |_| {}).unwrap()[0].path, file);
-    let changes = g.files("", &mut |_| {}).unwrap();
+    assert_eq!(g.changes(&first, &mut |_| {}).unwrap().files[0].plus, 2);
+    assert_eq!(g.changes(&head, &mut |_| {}).unwrap().files[0].path, file);
+    let changes = g.working_files().unwrap();
     assert!(
         changes
             .iter()

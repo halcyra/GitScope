@@ -694,6 +694,48 @@ time,
   width: 24px;
   margin-left: 4px;
 }
+.byline:has(+ .commit-message) {
+  border-bottom: none;
+}
+.commit-message {
+  position: relative;
+  margin: 0 4px;
+  padding-bottom: 6px;
+  border-bottom: 0.5px solid var(--separator);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 20px;
+}
+.commit-message summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  cursor: pointer;
+  outline-offset: -1px;
+}
+.commit-message summary:hover {
+  color: var(--ink);
+}
+.commit-message[open] summary {
+  position: absolute;
+  width: 24px;
+  margin-left: -5px;
+  justify-content: center;
+}
+.commit-message[open] summary svg {
+  transform: rotate(90deg);
+}
+.commit-message[open] summary span {
+  display: none;
+}
+.commit-message > div {
+  padding: 3px 0 3px 20px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .summary {
   position: sticky;
   top: 0;

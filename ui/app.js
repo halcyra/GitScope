@@ -266,7 +266,8 @@ async function selectCommit(h, c, remember = true, focusPath = null, review = nu
     reference: h.branch.reference,
     pendingReview: review,
     commit: c,
-    files: cached ? cached.map((file) => ({ ...file })) : [],
+    body: cached?.body || "",
+    files: cached ? cached.files.map((file) => ({ ...file })) : [],
     loading: !cached,
   });
   const cachedIndex = cached && focusPath ? d.files.findIndex((f) => f.path === focusPath) : -1;
@@ -290,9 +291,10 @@ async function selectCommit(h, c, remember = true, focusPath = null, review = nu
     early = toggleFile(d, 0);
   };
   try {
-    const files = await request("files", { path: d.repo.path, id: c?.id }, firstRows);
+    const { files, body } = await request("files", { path: d.repo.path, id: c?.id }, firstRows);
     d.loading = false;
     if (d !== view.d && d !== pin.d) return;
+    d.body = body;
     if (early || d.files.length) {
       const previousCount = d.files.length;
       d.files = mergeFileStats(d.files, files);

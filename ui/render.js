@@ -194,6 +194,17 @@ function restore(root = document) {
   if (details && scrolls.d?.review) positionReview(details);
 }
 document.addEventListener(
+  "toggle",
+  (e) => {
+    if (!e.target.matches("details.commit-message") || !e.target.isConnected) return;
+    const pos = (scrolls.d ??= {});
+    if (pos.messageOpen === e.target.open) return;
+    pos.messageOpen = e.target.open;
+    if (child) relay({ type: "scroll", key: frame, pos });
+  },
+  true,
+);
+document.addEventListener(
   "scroll",
   (e) => {
     if (!e.target.dataset?.scroll) return;
